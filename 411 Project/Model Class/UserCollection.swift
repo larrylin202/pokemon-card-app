@@ -63,7 +63,7 @@ extension UserCollection {
             id: setCode,
             name: name,
             setCode: nil,
-            isCustom: false,
+            isCustom: true,
             binderColumns: 3,
             binderRows: 3,
             dateCreated: Date()

@@ -20,11 +20,10 @@ struct MainTabView: View {
             .tag(0)
             
             NavigationStack {
-                Text("Expansions Page Placeholder")
-                    .navigationTitle("Expansions")
+                BrowseView()
             }
             .tabItem {
-                Label("Sets", systemImage: "square.grid.2x2.fill")
+                Label("Browse", systemImage: "magnifyingglass")
             }
             .tag(1)
 
@@ -34,7 +33,9 @@ struct MainTabView: View {
                 }
                 .tag(2)
 
-            SettingsView()
+            NavigationStack {
+                SettingsView()
+            }
             .tabItem {
                 Label("Settings", systemImage: "gearshape.fill")
             }

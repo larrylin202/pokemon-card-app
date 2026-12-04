@@ -1,7 +1,15 @@
+//
+//  APITestView.swift
+//  411 Project
+//
+//  Created by Larry on 11/8/26.
+//
+
+
 import SwiftUI
 
 struct APITestView: View {
-    private let urlString = "https://larrylin202.github.io/pokemon-card-api/api_data/prices/sv6_prices.json"
+    private let urlString = "https://larrylin202.github.io/pokemon-card-api/api_data/prices/sv06_prices.json"
 
     @State private var statusCode: Int?
     @State private var responseText = "Tap Send Request to call the API."

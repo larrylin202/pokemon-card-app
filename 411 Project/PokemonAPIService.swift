@@ -10,6 +10,7 @@ actor PokemonAPIService {
     // Replace with your GitHub Pages base URL
     private let baseURL = "https://larrylin202.github.io/pokemon-card-api/api_data"
     private let fileManager = FileManager.default
+    private let oneDay: TimeInterval = 86_400
 
     private var cacheDirectory: URL {
         fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -21,7 +22,7 @@ actor PokemonAPIService {
     // MARK: - Sets Manifest (Permanent Cache)
     func fetchSetsManifest() async throws -> [SetManifestItem] {
         let url = URL(string: "\(baseURL)/sets_manifest.json")!
-        let data = try await fetchWithCache(from: url, localFilename: "sets_manifest.json")
+        let data = try await fetchWithCache(from: url, localFilename: "sets_manifest.json", maxAge: oneDay)
         let decoded = try JSONDecoder().decode([SetManifestItem].self, from: data)
 
         // Cache sets in memory
@@ -38,70 +39,87 @@ actor PokemonAPIService {
     // MARK: - Individual Set Cards (Permanent Cache)
     func fetchCards(for setCode: String) async throws -> [PokemonCard] {
         let url = URL(string: "\(baseURL)/sets/\(setCode).json")!
-        let data = try await fetchWithCache(from: url, localFilename: "\(setCode).json")
+        let data = try await fetchWithCache(from: url, localFilename: "\(setCode).json", maxAge: oneDay)
         return try JSONDecoder().decode([PokemonCard].self, from: data)
+    }
+
+    // MARK: - Search Index (Permanent Cache, with per-set fallback)
+    /// Number of newest sets used to build the index when `search_index.json` is not published yet.
+    static let fallbackIndexSetCount = 12
+
+    /// Fetches `search_index.json`. If the file is missing (404 / decode error), builds the index
+    /// from the per-set files of the newest sets instead. The second value is `true` when the
+    /// returned index is the complete published one.
+    func fetchSearchIndex() async throws -> (entries: [SearchIndexEntry], isComplete: Bool) {
+        let url = URL(string: "\(baseURL)/search_index.json")!
+        if let data = try? await fetchWithCache(from: url, localFilename: "search_index.json", maxAge: oneDay),
+           let decoded = try? JSONDecoder().decode([SearchIndexEntry].self, from: data) {
+            return (decoded, true)
+        }
+
+        print("⚠️ [SearchIndex] search_index.json unavailable. Building from newest set files.")
+        let manifest = sets.isEmpty ? try await fetchSetsManifest() : sets
+        let newest = manifest
+            .sorted { $0.releaseDate > $1.releaseDate }
+            .prefix(Self.fallbackIndexSetCount)
+
+        var entries: [SearchIndexEntry] = []
+        try await withThrowingTaskGroup(of: [SearchIndexEntry].self) { group in
+            for set in newest {
+                group.addTask {
+                    let cards = (try? await self.fetchCards(for: set.id)) ?? []
+                    return cards.map { SearchIndexEntry(card: $0, setId: set.id) }
+                }
+            }
+            for try await chunk in group { entries.append(contentsOf: chunk) }
+        }
+        return (entries, false)
     }
 
     // MARK: - Daily Cached Prices with Offline Fallback
     func fetchPrices(for setCode: String) async throws -> [String: [String: Double]] {
         let filename = "\(setCode)_prices.json"
-        let fileURL = cacheDirectory.appendingPathComponent(filename)
         let url = URL(string: "\(baseURL)/prices/\(filename)")!
-        
-        let oneDayInSeconds: TimeInterval = 86_400
-
-        // 1. If cached within the last 24 hours, serve immediately from disk
-        if isCacheValid(at: fileURL, maxAge: oneDayInSeconds),
-           let cachedData = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([String: [String: Double]].self, from: cachedData) {
-            print("📦 [Prices] Serving \(setCode) prices from local 24-hour cache.")
-            return decoded
-        }
-
-        // 2. Cache is stale or missing: Attempt network fetch
-        do {
-            print("🌐 [Prices] Fetching fresh daily prices for \(setCode)...")
-            let (data, response) = try await URLSession.shared.data(from: url)
-            
-            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-                throw URLError(.badServerResponse)
-            }
-            
-            // Save fresh data to disk
-            try? data.write(to: fileURL)
-            return try JSONDecoder().decode([String: [String: Double]].self, from: data)
-            
-        } catch {
-            print("⚠️ [Prices] Network failed for \(setCode). Attempting offline fallback.")
-            
-            // 3. Fallback: If network fails, serve stale cache regardless of age
-            if fileManager.fileExists(atPath: fileURL.path),
-               let cachedData = try? Data(contentsOf: fileURL),
-               let decoded = try? JSONDecoder().decode([String: [String: Double]].self, from: cachedData) {
-                print("💾 [Prices] Recovered using existing offline cached prices for \(setCode).")
-                return decoded
-            }
-            
-            // No cache exists and no network available
-            throw error
-        }
+        let data = try await fetchWithCache(from: url, localFilename: filename, maxAge: oneDay)
+        return try JSONDecoder().decode([String: [String: Double]].self, from: data)
     }
     
+    // MARK: - Old pokemontcg.io set id -> TCGdex set id (one-time data migration)
+    func fetchIdMigration() async throws -> [String: String] {
+        let url = URL(string: "\(baseURL)/id_migration.json")!
+        let data = try await fetchWithCache(from: url, localFilename: "id_migration.json", maxAge: oneDay)
+        return try JSONDecoder().decode([String: String].self, from: data)
+    }
+
     // MARK: - Permanent Caching Helper (Manifests & Cards)
-    private func fetchWithCache(from url: URL, localFilename: String) async throws -> Data {
+    private func fetchWithCache(from url: URL, localFilename: String, maxAge: TimeInterval) async throws -> Data {
         let fileURL = cacheDirectory.appendingPathComponent(localFilename)
 
-        if fileManager.fileExists(atPath: fileURL.path) {
-            return try Data(contentsOf: fileURL)
+        // 1. Fresh copy on disk? Use it and skip the network.
+        if isCacheValid(at: fileURL, maxAge: maxAge),
+           let cached = try? Data(contentsOf: fileURL) {
+            return cached
         }
 
-        let (data, response) = try await URLSession.shared.data(from: url)
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-            throw URLError(.badServerResponse)
+        // 2. Stale or missing: download a new copy and save it.
+        do {
+            // This method is the cache. Skip URLSession's HTTP cache, which would otherwise
+            // hand back a stale copy for up to 10 minutes (GitHub Pages' max-age).
+            var request = URLRequest(url: url)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                throw URLError(.badServerResponse)
+            }
+            try? data.write(to: fileURL)
+            return data
+        } catch {
+            // 3. Offline: an old copy is better than nothing.
+            if let cached = try? Data(contentsOf: fileURL) {
+                return cached
+            }
+            throw error
         }
-
-        try? data.write(to: fileURL)
-        return data
     }
 
     // MARK: - Timestamp Verification Helper

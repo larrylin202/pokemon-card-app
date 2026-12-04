@@ -87,12 +87,6 @@ struct CardVariantTrackerView: View {
     }
 
     private func getPrice(for variant: CardVariant) -> Double? {
-        guard let variantPrices else { return nil }
-        switch variant {
-        case .normal: return variantPrices["normal"]
-        case .holo: return variantPrices["holofoil"]
-        case .reverseHolo: return variantPrices["reverseHolofoil"]
-        case .firstEdition: return variantPrices["1stEditionHolofoil"]
-        }
+        variantPrices?[variant.priceKey]
     }
 }

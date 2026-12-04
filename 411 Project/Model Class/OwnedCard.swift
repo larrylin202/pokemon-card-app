@@ -74,6 +74,7 @@ extension OwnedCard {
             )
             context.insert(newCard)
         }
+        WishlistItem.remove(cardId: cardId, in: context)
     }
     
     static func removeCard(

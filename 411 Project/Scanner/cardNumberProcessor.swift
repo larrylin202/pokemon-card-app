@@ -149,8 +149,9 @@ struct cardNumberProcessor {
         
         // Fallback if no denominator matched: check modern sets
         if candidateSets.isEmpty {
-            print("⚠️ No sets matched denominator '\(rawDenom)'. Searching recent SV sets.")
-            candidateSets = manifest.filter { $0.id.hasPrefix("sv") }
+            print("⚠️ No sets matched denominator '\(rawDenom)'. Searching recent sets.")
+            // Newest ~25 sets (Scarlet & Violet onward, incl. Mega Evolution "me" sets)
+            candidateSets = Array(manifest.sorted { $0.releaseDate > $1.releaseDate }.prefix(25))
         }
         
         var rankedCards: [(card: PokemonCard, score: Double)] = []

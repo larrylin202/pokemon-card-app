@@ -7,6 +7,13 @@ struct CardDetailView: View {
     let ownedCardsForSet: [OwnedCard]
     let prices: [String: [String: Double]]
 
+    @Environment(\.modelContext) private var modelContext
+    @Query private var wishlist: [WishlistItem]
+
+    private var isWishlisted: Bool {
+        wishlist.contains { $0.cardId == card.id }
+    }
+
     // 1. Direct synchronous lookup for this card's price map
     private var cardVariantPrices: [String: Double]? {
         prices[card.number]
@@ -72,5 +79,16 @@ struct CardDetailView: View {
         }
         .navigationTitle(card.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    WishlistItem.toggle(cardId: card.id, setCode: setCode, in: modelContext)
+                } label: {
+                    Image(systemName: isWishlisted ? "heart.fill" : "heart")
+                        .foregroundStyle(isWishlisted ? .pink : .primary)
+                }
+                .accessibilityLabel(isWishlisted ? "Remove from Wishlist" : "Add to Wishlist")
+            }
+        }
     }
 }

@@ -6,8 +6,11 @@ import SwiftData
 /// Version 2: the API moved from pokemontcg.io to TCGdex, which renames sets and cards
 /// (`sv1` -> `sv01`, `sv1-25` -> `sv01-025`). Saved cards and tracked sets are re-keyed
 /// to the new ids using the API's `id_migration.json`.
+///
+/// Version 3: binder slots and wishlist items are re-keyed too (version 2 missed them).
+/// Every step skips records that already use TCGdex ids, so running it again is safe.
 enum DataMigration {
-    static let currentVersion = 2
+    static let currentVersion = 3
     private static let versionKey = "dataVersion"
 
     static func runIfNeeded(in context: ModelContext) async {
@@ -16,9 +19,11 @@ enum DataMigration {
 
         let ownedCards = (try? context.fetch(FetchDescriptor<OwnedCard>())) ?? []
         let collections = (try? context.fetch(FetchDescriptor<UserCollection>())) ?? []
+        let slots = ((try? context.fetch(FetchDescriptor<BinderSlot>())) ?? []).filter { $0.cardId != nil }
+        let wishlist = (try? context.fetch(FetchDescriptor<WishlistItem>())) ?? []
 
         // Nothing saved yet: nothing to move.
-        if ownedCards.isEmpty && collections.isEmpty {
+        if ownedCards.isEmpty && collections.isEmpty && slots.isEmpty && wishlist.isEmpty {
             defaults.set(currentVersion, forKey: versionKey)
             return
         }
@@ -95,6 +100,44 @@ enum DataMigration {
                 )
                 context.insert(renamed)
             }
+        }
+
+        /// The TCGdex card for an old card id, or nil when it has nothing to move
+        /// (already a TCGdex id, or no card with that number in the new set).
+        func newCard(oldId: String, oldSet: String) async -> (card: PokemonCard, setCode: String)? {
+            guard let newSet = setMap[oldSet] else { return nil }
+            guard let newCards = await cards(for: newSet) else { failed = true; return nil }
+            // Old ids are "<set>-<number>", e.g. "me5-2".
+            let number = oldId.hasPrefix(oldSet + "-")
+                ? String(oldId.dropFirst(oldSet.count + 1))
+                : String(oldId.split(separator: "-").last ?? "")
+            guard let match = newCards.first(where: { normalize($0.number) == normalize(number) }) else {
+                unmatched += 1
+                print("⚠️ [DataMigration] No match for \(oldId) in \(newSet)")
+                return nil
+            }
+            return match.id == oldId ? nil : (match, newSet)
+        }
+
+        for slot in slots {
+            guard let oldId = slot.cardId, let oldSet = slot.setCode,
+                  let moveTo = await newCard(oldId: oldId, oldSet: oldSet) else { continue }
+            slot.cardId = moveTo.card.id
+            slot.setCode = moveTo.setCode
+            moved += 1
+        }
+
+        for item in wishlist {
+            guard let moveTo = await newCard(oldId: item.cardId, oldSet: item.setCode) else { continue }
+            let card = moveTo.card, newSet = moveTo.setCode
+            let dateAdded = item.dateAdded
+            context.delete(item)
+            // Save the delete first: `cardId` is unique and the new row may reuse it.
+            try? context.save()
+            if WishlistItem.find(cardId: card.id, in: context) == nil {
+                context.insert(WishlistItem(cardId: card.id, setCode: newSet, dateAdded: dateAdded))
+            }
+            moved += 1
         }
 
         do {

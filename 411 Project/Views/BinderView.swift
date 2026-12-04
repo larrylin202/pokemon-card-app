@@ -11,9 +11,6 @@ struct BinderView: View {
     @Environment(\.modelContext) private var modelContext
 
     @State private var currentPage = 0
-    @State private var target: SlotTarget?
-    @State private var showEmptyActions = false
-    @State private var showFilledActions = false
     @State private var pickerTarget: SlotTarget?
     @State private var detailSlot: BinderSlot?
     @State private var photoTarget: SlotTarget?
@@ -35,8 +32,8 @@ struct BinderView: View {
                 currentPage: $currentPage,
                 container: modelContext.container
             ) { page in
-                BinderPageView(binder: binder, page: page) { index in
-                    slotTapped(page: page, index: index)
+                BinderPageView(binder: binder, page: page) { index, action in
+                    perform(action, on: SlotTarget(page: page, index: index))
                 }
             }
             .id("\(binder.rows)x\(binder.columns)")
@@ -65,20 +62,6 @@ struct BinderView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("Edit") { showEditor = true }
-            }
-        }
-        .confirmationDialog("Empty Slot", isPresented: $showEmptyActions, titleVisibility: .hidden, presenting: target) { target in
-            emptySlotActions(target)
-        }
-        .confirmationDialog("Slot", isPresented: $showFilledActions, titleVisibility: .hidden, presenting: target) { target in
-            if let slot = binder.slot(page: target.page, index: target.index), slot.cardId != nil {
-                Button("View Details") { detailSlot = slot }
-            }
-            Button("Replace with Card") { pickerTarget = target }
-            Button("Replace with Custom Art") { openPhotoPicker(target) }
-            Button("Remove", role: .destructive) {
-                binder.clearSlot(page: target.page, index: target.index, in: modelContext)
-                save()
             }
         }
         .confirmationDialog("Delete page \(currentPage + 1)?", isPresented: $confirmDeletePage, titleVisibility: .visible) {
@@ -132,24 +115,22 @@ struct BinderView: View {
         }
     }
 
-    @ViewBuilder
-    private func emptySlotActions(_ target: SlotTarget) -> some View {
-        Button("Add Card", systemImage: "rectangle.stack.badge.plus") { pickerTarget = target }
-        Button("Custom Art", systemImage: "photo") { openPhotoPicker(target) }
-    }
-
     private func openPhotoPicker(_ target: SlotTarget) {
         photoTarget = target
         showPhotoPicker = true
     }
 
-    private func slotTapped(page: Int, index: Int) {
-        let target = SlotTarget(page: page, index: index)
-        self.target = target
-        if binder.slot(page: page, index: index) == nil {
-            showEmptyActions = true
-        } else {
-            showFilledActions = true
+    private func perform(_ action: BinderSlotAction, on target: SlotTarget) {
+        switch action {
+        case .addCard:
+            pickerTarget = target
+        case .customArt:
+            openPhotoPicker(target)
+        case .viewDetails:
+            detailSlot = binder.slot(page: target.page, index: target.index)
+        case .remove:
+            binder.clearSlot(page: target.page, index: target.index, in: modelContext)
+            save()
         }
     }
 
@@ -160,10 +141,14 @@ struct BinderView: View {
 
 // MARK: - One page of slots
 
+enum BinderSlotAction {
+    case addCard, customArt, viewDetails, remove
+}
+
 struct BinderPageView: View {
     let binder: Binder
     let page: Int
-    let onTap: (Int) -> Void
+    let onAction: (Int, BinderSlotAction) -> Void
 
     @Query private var ownedCards: [OwnedCard]
     @State private var catalog = CardCatalog.shared
@@ -178,12 +163,17 @@ struct BinderPageView: View {
             let cellW = min(maxW, maxH * 0.714)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(cellW), spacing: spacing), count: binder.columns), spacing: spacing) {
                 ForEach(0..<binder.slotsPerPage, id: \.self) { index in
-                    slotView(index: index, ownedIds: ownedIds)
-                        .frame(width: cellW, height: cellW / 0.714)
-                        .contentShape(Rectangle())
-                        .onTapGesture { onTap(index) }
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityLabel("Slot \(index + 1)")
+                    // A menu opens from the slot that was tapped.
+                    Menu {
+                        slotMenu(index: index)
+                    } label: {
+                        slotView(index: index, ownedIds: ownedIds)
+                            .frame(width: cellW, height: cellW / 0.714)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .menuOrder(.fixed)
+                    .accessibilityLabel("Slot \(index + 1)")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -210,6 +200,21 @@ struct BinderPageView: View {
     }
 
     private var side: BinderPageSide { BinderPageSide(pageIndex: page) }
+
+    @ViewBuilder
+    private func slotMenu(index: Int) -> some View {
+        if let slot = binder.slot(page: page, index: index) {
+            if slot.cardId != nil {
+                Button("View Details", systemImage: "info.circle") { onAction(index, .viewDetails) }
+            }
+            Button("Replace with Card", systemImage: "rectangle.stack.badge.plus") { onAction(index, .addCard) }
+            Button("Replace with Custom Art", systemImage: "photo") { onAction(index, .customArt) }
+            Button("Remove", systemImage: "trash", role: .destructive) { onAction(index, .remove) }
+        } else {
+            Button("Add Card", systemImage: "rectangle.stack.badge.plus") { onAction(index, .addCard) }
+            Button("Custom Art", systemImage: "photo") { onAction(index, .customArt) }
+        }
+    }
 
     @ViewBuilder
     private func slotView(index: Int, ownedIds: Set<String>) -> some View {

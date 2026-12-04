@@ -105,9 +105,8 @@ struct ContentView: View {
                     .padding(.horizontal)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     // Triggers a subtle success buzz whenever a new card is recognized and auto-added
-                    .sensoryFeedback(.success, trigger: cameraManager.identifiedCard?.id) { oldId, newId in
-                        // Only buzz if autoAddToCollection is true and a valid new card appeared
-                        return autoAddToCollection && newId != nil
+                    .sensoryFeedback(.success, trigger: cameraManager.scanCount) { _, _ in
+                        autoAddToCollection
                     }
                 } else if !cameraManager.recognizedText.isEmpty && !cameraManager.isProcessing {
                     // Debug / Fallback status readouts
@@ -146,7 +145,7 @@ struct ContentView: View {
         .onDisappear {
             cameraManager.stop()
         }
-        .onChange(of: cameraManager.identifiedCard) {
+        .onChange(of: cameraManager.scanCount) {
             guard autoAddToCollection, let card = cameraManager.identifiedCard else { return }
             
             // Derive setCode from card.id (e.g., "sv1-025" -> "sv1") or cameraManager
@@ -156,7 +155,7 @@ struct ContentView: View {
                 cardId: card.id,
                 setCode: setCode,
                 cardNumber: card.number,
-                variant: .normal,
+                variant: card.mappedVariants.first ?? .normal,
                 in: modelContext
             )
             

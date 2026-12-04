@@ -95,17 +95,14 @@ struct SetDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             do {
-                async let fetchedCards = PokemonAPIService.shared.fetchCards(for: setId)
-                async let fetchedPrices = PokemonAPIService.shared.fetchPrices(for: setId)
-                
-                let (cards, priceMap) = try await (fetchedCards, fetchedPrices)
-                
-                self.setCards = cards
-                self.prices = priceMap
+                setCards = try await PokemonAPIService.shared.fetchCards(for: setId)
             } catch {
                 errorMessage = error.localizedDescription
             }
             isLoading = false
+
+            // Prices are optional: if they fail, the grid still shows, just without prices.
+            prices = (try? await PokemonAPIService.shared.fetchPrices(for: setId)) ?? [:]
         }
     }
 }

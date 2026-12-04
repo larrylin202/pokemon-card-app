@@ -10,6 +10,7 @@ class CameraManager: NSObject, AVCapturePhotoCaptureDelegate {
     
     // NEW: Expose match and price state directly to SwiftUI
     var identifiedCard: PokemonCard? = nil
+    var scanCount: Int = 0
     var cardPrice: Double? = nil
     
     let session = AVCaptureSession()
@@ -109,6 +110,10 @@ class CameraManager: NSObject, AVCapturePhotoCaptureDelegate {
                 self.croppedCard = flattenedCard
                 self.identifiedCard = match
                 self.cardPrice = fetchedPrice
+                
+                if match != nil {
+                    self.scanCount += 1
+                }
                 
                 if fullText.isEmpty {
                     self.recognizedText = flattenedCard != nil

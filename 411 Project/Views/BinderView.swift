@@ -30,7 +30,7 @@ struct BinderView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            PageCurlView(
+            BinderPager(
                 pageCount: binder.pageCount,
                 currentPage: $currentPage,
                 container: modelContext.container
@@ -195,8 +195,21 @@ struct BinderPageView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(hex: binder.colorHex), lineWidth: 2))
                 .padding(4)
         )
+        // Binding shadow on the inner edge: left edge for right-hand (odd) pages,
+        // right edge for left-hand (even) pages.
+        .overlay(alignment: side == .right ? .leading : .trailing) {
+            LinearGradient(
+                colors: [.black.opacity(0.14), .clear],
+                startPoint: side == .right ? .leading : .trailing,
+                endPoint: side == .right ? .trailing : .leading
+            )
+            .frame(width: 16)
+            .allowsHitTesting(false)
+        }
         .background(Color(.systemBackground))
     }
+
+    private var side: BinderPageSide { BinderPageSide(pageIndex: page) }
 
     @ViewBuilder
     private func slotView(index: Int, ownedIds: Set<String>) -> some View {
@@ -225,95 +238,6 @@ struct BinderPageView: View {
                 .strokeBorder(Color.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4]))
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
                 .overlay(Image(systemName: "plus").foregroundStyle(.tertiary))
-        }
-    }
-}
-
-// MARK: - UIPageViewController page curl
-
-struct PageCurlView<Page: View>: UIViewControllerRepresentable {
-    let pageCount: Int
-    @Binding var currentPage: Int
-    let container: ModelContainer
-    let page: (Int) -> Page
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeUIViewController(context: Context) -> UIPageViewController {
-        let pvc = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
-        pvc.dataSource = context.coordinator
-        pvc.delegate = context.coordinator
-        pvc.view.backgroundColor = .clear
-        // Let taps near the edges reach the slots; the pan recognizer still turns pages.
-        for recognizer in pvc.gestureRecognizers where recognizer is UITapGestureRecognizer {
-            recognizer.isEnabled = false
-        }
-        context.coordinator.rebuild(count: pageCount)
-        pvc.setViewControllers([context.coordinator.controllers[min(currentPage, pageCount - 1)]], direction: .forward, animated: false)
-        return pvc
-    }
-
-    func updateUIViewController(_ pvc: UIPageViewController, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.parent = self
-        if coordinator.controllers.count != pageCount {
-            coordinator.rebuild(count: pageCount)
-        } else {
-            coordinator.refreshRootViews()
-        }
-        let target = min(max(currentPage, 0), pageCount - 1)
-        let shown = pvc.viewControllers?.first.flatMap { coordinator.controllers.firstIndex(of: $0 as! UIHostingController<AnyView>) }
-        if shown != target {
-            let direction: UIPageViewController.NavigationDirection = (shown ?? 0) < target ? .forward : .reverse
-            pvc.setViewControllers([coordinator.controllers[target]], direction: direction, animated: shown != nil && !coordinator.isTransitioning)
-        }
-    }
-
-    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
-        var parent: PageCurlView
-        var controllers: [UIHostingController<AnyView>] = []
-        var isTransitioning = false
-
-        init(_ parent: PageCurlView) { self.parent = parent }
-
-        private func rootView(_ index: Int) -> AnyView {
-            AnyView(parent.page(index).modelContainer(parent.container))
-        }
-
-        func rebuild(count: Int) {
-            controllers = (0..<count).map { index in
-                let host = UIHostingController(rootView: rootView(index))
-                host.view.backgroundColor = .systemBackground
-                return host
-            }
-        }
-
-        func refreshRootViews() {
-            for (index, host) in controllers.enumerated() {
-                host.rootView = rootView(index)
-            }
-        }
-
-        func pageViewController(_ pvc: UIPageViewController, viewControllerBefore vc: UIViewController) -> UIViewController? {
-            guard let host = vc as? UIHostingController<AnyView>, let index = controllers.firstIndex(of: host), index > 0 else { return nil }
-            return controllers[index - 1]
-        }
-
-        func pageViewController(_ pvc: UIPageViewController, viewControllerAfter vc: UIViewController) -> UIViewController? {
-            guard let host = vc as? UIHostingController<AnyView>, let index = controllers.firstIndex(of: host), index + 1 < controllers.count else { return nil }
-            return controllers[index + 1]
-        }
-
-        func pageViewController(_ pvc: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
-            isTransitioning = true
-        }
-
-        func pageViewController(_ pvc: UIPageViewController, didFinishAnimating finished: Bool, previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-            isTransitioning = false
-            if completed, let host = pvc.viewControllers?.first as? UIHostingController<AnyView>,
-               let index = controllers.firstIndex(of: host) {
-                parent.currentPage = index
-            }
         }
     }
 }

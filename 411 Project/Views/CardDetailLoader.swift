@@ -50,18 +50,23 @@ struct CardDetailLoader: View {
 struct CardThumbnail: View {
     let imageURL: String?
     var isOwned: Bool = true
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        AsyncImage(url: imageURL.flatMap(URL.init(string:))) { image in
-            image.resizable().scaledToFit()
-        } placeholder: {
+        RemoteCardImage(url: imageURL.flatMap(URL.init(string:))) {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.secondary.opacity(0.2))
                 .aspectRatio(0.714, contentMode: .fit)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .opacity(isOwned ? 1.0 : 0.35)
         .grayscale(isOwned ? 0.0 : 0.9)
+        // A wash instead of transparency, so a card you don't own looks the same on any
+        // background. Dark mode uses a lighter wash, so the card stays easy to see.
+        .overlay {
+            if !isOwned {
+                colorScheme == .dark ? Color.black.opacity(0.35) : Color.white.opacity(0.6)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -69,14 +74,20 @@ struct CardThumbnail: View {
 struct CardBadge: View {
     let text: String
     var color: Color = .blue
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text(text)
-            .font(.caption2.bold())
+            .font(.caption2.weight(.heavy))
             .foregroundStyle(.white)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color, in: Capsule())
+            // In dark mode a plain gray capsule blends into dimmed cards, so it gets darker
+            // with a light outline.
+            .background(colorScheme == .dark && color == .gray ? Color(white: 0.12) : color, in: Capsule())
+            .overlay {
+                if colorScheme == .dark { Capsule().stroke(.white.opacity(0.35), lineWidth: 1) }
+            }
             .padding(4)
     }
 }

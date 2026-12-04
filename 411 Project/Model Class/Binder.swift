@@ -58,7 +58,7 @@ final class BinderSlot {
 
 extension Binder {
     static let sizeRange = 2...7
-    static let palette = ["#D94A3D", "#E8913A", "#E9C33B", "#4CAF6A", "#3A8DDE", "#6A5ACD", "#B456C9", "#4A4A4A"]
+    static let palette = ["#D94A3D", "#E8913A", "#E9C33B", "#4CAF6A", "#3A8DDE", "#6A5ACD", "#B456C9", "#4A4A4A", "#FFFFFF"]
 
     var slotsPerPage: Int { rows * columns }
 
@@ -83,6 +83,17 @@ extension Binder {
         let slot = BinderSlot(page: page, index: index, customImage: data)
         context.insert(slot)
         slot.binder = self
+    }
+
+    /// Moves a slot's card or art to another slot. If that slot is filled, the two swap.
+    func moveSlot(fromPage: Int, fromIndex: Int, toPage: Int, toIndex: Int) {
+        guard fromPage != toPage || fromIndex != toIndex,
+              let moving = slot(page: fromPage, index: fromIndex) else { return }
+        let other = slot(page: toPage, index: toIndex)
+        moving.page = toPage
+        moving.index = toIndex
+        other?.page = fromPage
+        other?.index = fromIndex
     }
 
     func clearSlot(page: Int, index: Int, in context: ModelContext) {

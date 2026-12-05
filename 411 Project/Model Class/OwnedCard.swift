@@ -19,6 +19,9 @@ final class OwnedCard {
     var setCode: String
     var cardNumber: String
     var variant: CardVariant
+    /// Which printing of `variant` this is, such as "shadowless", "cosmos" or "set-logo".
+    /// nil for the plain printing.
+    var variantDetail: String? = nil
     var quantity: Int
     var dateAdded: Date
     
@@ -27,22 +30,29 @@ final class OwnedCard {
         setCode: String,
         cardNumber: String,
         variant: CardVariant = .normal,
+        variantDetail: String? = nil,
         quantity: Int = 1,
         dateAdded: Date = Date()
     ) {
-        self.id = "\(cardId)_\(variant.rawValue)"
+        self.id = Self.recordId(cardId: cardId, variant: variant, detail: variantDetail)
         self.cardId = cardId
         self.setCode = setCode
         self.cardNumber = cardNumber
         self.variant = variant
+        self.variantDetail = variantDetail
         self.quantity = quantity
         self.dateAdded = dateAdded
     }
 }
 
 extension OwnedCard {
-    static func checkCardExists(cardId: String, variant: CardVariant, in context: ModelContext) -> OwnedCard? {
-        let targetId = "\(cardId)_\(variant.rawValue)"
+    static func recordId(cardId: String, variant: CardVariant, detail: String?) -> String {
+        if let detail { return "\(cardId)_\(variant.rawValue)_\(detail)" }
+        return "\(cardId)_\(variant.rawValue)"
+    }
+
+    static func checkCardExists(cardId: String, variant: CardVariant, detail: String? = nil, in context: ModelContext) -> OwnedCard? {
+        let targetId = recordId(cardId: cardId, variant: variant, detail: detail)
         
         var descriptor = FetchDescriptor<OwnedCard>(
             predicate: #Predicate<OwnedCard> {
@@ -60,9 +70,10 @@ extension OwnedCard {
         setCode: String,
         cardNumber: String,
         variant: CardVariant,
+        detail: String? = nil,
         in context: ModelContext
     ) {
-        if let existingCard = checkCardExists(cardId: cardId, variant: variant, in: context) {
+        if let existingCard = checkCardExists(cardId: cardId, variant: variant, detail: detail, in: context) {
             existingCard.quantity += 1
         } else {
             let newCard = OwnedCard(
@@ -70,6 +81,7 @@ extension OwnedCard {
                 setCode: setCode,
                 cardNumber: cardNumber,
                 variant: variant,
+                variantDetail: detail,
                 quantity: 1
             )
             context.insert(newCard)
@@ -80,9 +92,10 @@ extension OwnedCard {
     static func removeCard(
         cardId: String,
         variant: CardVariant,
+        detail: String? = nil,
         in context: ModelContext
     ) {
-        if let existingCard = checkCardExists(cardId: cardId, variant: variant, in: context) {
+        if let existingCard = checkCardExists(cardId: cardId, variant: variant, detail: detail, in: context) {
             existingCard.quantity -= 1
             
             if existingCard.quantity <= 0 {

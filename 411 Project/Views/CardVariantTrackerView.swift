@@ -5,29 +5,44 @@ struct CardVariantTrackerView: View {
     let cardId: String
     let setCode: String
     let cardNumber: String
-    let availableVariants: [CardVariant]
+    let printings: [CardPrinting]
     let variantPrices: [String: Double]? // [variantKey: price]
     let ownedVariants: [OwnedCard]
 
     @Environment(\.modelContext) private var modelContext
 
-    private var quantityByVariant: [CardVariant: Int] {
+    /// Owned copies keyed like `CardPrinting.id`.
+    private var quantityByPrinting: [String: Int] {
         Dictionary(
-            ownedVariants.map { ($0.variant, $0.quantity) },
+            ownedVariants.map { ("\($0.variant.rawValue)|\($0.variantDetail ?? "")", $0.quantity) },
             uniquingKeysWith: { first, _ in first }
         )
     }
 
     var body: some View {
+        let regular = printings.filter(\.isMaster)
+        let special = printings.filter { !$0.isMaster }
         VStack(spacing: 10) {
-            // Only iterates over variants the card actually has!
-            ForEach(availableVariants, id: \.self) { variant in
-                let currentCount = quantityByVariant[variant] ?? 0
-                let price = getPrice(for: variant)
+            ForEach(regular) { row($0) }
+            if !special.isEmpty {
+                Text("Special Printings")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6)
+                ForEach(special) { row($0) }
+            }
+        }
+    }
 
-                HStack {
+    private func row(_ printing: CardPrinting) -> some View {
+                let variant = printing.variant
+                let currentCount = quantityByPrinting[printing.id] ?? 0
+                let price = printing.detail == nil ? getPrice(for: variant) : nil
+
+                return HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(variant.rawValue)
+                        Text(printing.label)
                             .font(.subheadline.bold())
                             .foregroundStyle(currentCount > 0 ? .primary : .secondary)
 
@@ -49,6 +64,7 @@ struct CardVariantTrackerView: View {
                             OwnedCard.removeCard(
                                 cardId: cardId,
                                 variant: variant,
+                                detail: printing.detail,
                                 in: modelContext
                             )
                         } label: {
@@ -68,6 +84,7 @@ struct CardVariantTrackerView: View {
                                 setCode: setCode,
                                 cardNumber: cardNumber,
                                 variant: variant,
+                                detail: printing.detail,
                                 in: modelContext
                             )
                         } label: {
@@ -82,8 +99,6 @@ struct CardVariantTrackerView: View {
                 .padding(.vertical, 8)
                 .background(Color(.secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-        }
     }
 
     private func getPrice(for variant: CardVariant) -> Double? {

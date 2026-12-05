@@ -19,9 +19,9 @@ struct CardDetailView: View {
         prices[card.number]
     }
 
-    // 2. Derive variants directly from the card metadata
-    private var availableVariants: [CardVariant] {
-        card.mappedVariants
+    // 2. Every printing of the card: regular variants first, then special ones
+    private var printings: [CardPrinting] {
+        card.printings
     }
 
     // Filter owned records for this card
@@ -68,7 +68,7 @@ struct CardDetailView: View {
                         cardId: card.id,
                         setCode: setCode,
                         cardNumber: card.number,
-                        availableVariants: availableVariants,
+                        printings: printings,
                         variantPrices: cardVariantPrices,
                         ownedVariants: cardOwnedRecords
                     )

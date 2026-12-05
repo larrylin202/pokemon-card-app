@@ -17,6 +17,14 @@ struct ContentView: View {
     @State private var hideTask: Task<Void, Never>?
     @State private var presentTask: Task<Void, Never>?
 
+    /// Double Scan: the same card scanned again within 3 seconds counts as its Reverse Holo.
+    @AppStorage("doubleScanReverse") private var doubleScanReverse = false
+    /// The last scan, to spot a repeat of the same card.
+    @State private var lastScan: (cardId: String, date: Date, wasRepeat: Bool)?
+    /// A short note shown under the top bar when a scanner setting changes.
+    @State private var settingNote: String?
+    @State private var noteTask: Task<Void, Never>?
+
     var body: some View {
         ZStack {
             // Live camera view (or dark background on Simulator)
@@ -51,7 +59,17 @@ struct ContentView: View {
                     }
                     
                     Spacer()
-                    
+
+                    Toggle(isOn: $doubleScanReverse) {
+                        Image(systemName: doubleScanReverse ? "square.on.square.fill" : "square.on.square")
+                            .font(.subheadline.bold())
+                    }
+                    .toggleStyle(.button)
+                    .tint(doubleScanReverse ? .purple : .secondary)
+                    .padding(8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .accessibilityLabel("Double Scan for Reverse Holo")
+
                     Toggle(isOn: $autoAddToCollection) {
                         Label("Auto-Add", systemImage: autoAddToCollection ? "tray.and.arrow.down.fill" : "tray.and.arrow.down")
                             .font(.subheadline.bold())
@@ -63,6 +81,17 @@ struct ContentView: View {
 
                 }
                 .padding()
+
+                if let settingNote {
+                    Text(settingNote)
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.horizontal)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
 
                 Spacer()
 
@@ -119,7 +148,19 @@ struct ContentView: View {
         }
         .onChange(of: cameraManager.scanCount) {
             guard let card = cameraManager.identifiedCard else { return }
-            let variant = card.mappedVariants.first ?? .normal
+            var variant = card.mappedVariants.first ?? .normal
+
+            // Double Scan: a second scan of the same card within 3 seconds is its Reverse Holo.
+            // The pair then starts over, so a third scan counts as a normal copy again.
+            let now = Date()
+            let isRepeat = doubleScanReverse
+                && card.mappedVariants.contains(.reverseHolo)
+                && lastScan.map { $0.cardId == card.id && !$0.wasRepeat && now.timeIntervalSince($0.date) <= 3 } == true
+            if isRepeat {
+                variant = .reverseHolo
+            }
+            lastScan = (card.id, now, isRepeat)
+
             if autoAddToCollection {
                 addToCollection(card, variant: variant)
             }
@@ -129,8 +170,14 @@ struct ContentView: View {
                 variantPrices: cameraManager.cardVariantPrices,
                 fallbackPrice: cameraManager.cardPrice,
                 variant: variant,
-                added: autoAddToCollection
+                added: autoAddToCollection,
+                doubleScanned: isRepeat
             ))
+        }
+        .onChange(of: doubleScanReverse) { _, isOn in
+            showNote(isOn
+                ? "Double Scan on: scan a card again within 3 seconds to add its Reverse Holo"
+                : "Double Scan off")
         }
         .onChange(of: selectedPhotoItem) { newItem in
             guard let newItem else { return }
@@ -165,6 +212,16 @@ struct ContentView: View {
                 result = newResult
             }
             scheduleHide()
+        }
+    }
+
+    private func showNote(_ text: String) {
+        noteTask?.cancel()
+        withAnimation(.snappy) { settingNote = text }
+        noteTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut) { settingNote = nil }
         }
     }
 
@@ -233,6 +290,8 @@ struct ScanResult: Equatable {
     var variant: CardVariant
     /// The card was added to Owned Cards when it was scanned.
     let added: Bool
+    /// The second scan of a Double Scan pair, counted as the Reverse Holo.
+    var doubleScanned = false
 
     var price: Double? { variantPrices[variant.priceKey] ?? (variantPrices.isEmpty ? fallbackPrice : nil) }
 }
@@ -276,7 +335,11 @@ private struct ScanResultPopup: View {
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 6) {
-                    if result.added {
+                    if result.doubleScanned {
+                        Label("Double Scan", systemImage: "square.on.square.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.purple)
+                    } else if result.added {
                         Label("Added", systemImage: "checkmark.circle.fill")
                             .font(.caption.bold())
                             .foregroundStyle(.green)

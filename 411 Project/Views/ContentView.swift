@@ -10,6 +10,13 @@ struct ContentView: View {
     @AppStorage("autoAddToCollection") private var autoAddToCollection = true
     @AppStorage("autoCreateCollectionOnAdd") private var autoCreateCollectionOnAdd: Bool = true
 
+    /// The scan shown in the popup. It hides itself a few seconds after a scan.
+    @State private var result: ScanResult?
+    /// Variant buttons are showing; the popup stays up until one is picked.
+    @State private var choosingVariant = false
+    @State private var hideTask: Task<Void, Never>?
+    @State private var presentTask: Task<Void, Never>?
+
     var body: some View {
         ZStack {
             // Live camera view (or dark background on Simulator)
@@ -60,55 +67,17 @@ struct ContentView: View {
                 Spacer()
 
                 // Identified Card & Price Display Card
-                if let card = cameraManager.identifiedCard {
-                    HStack(spacing: 14) {
-                        AsyncImage(url: URL(string: card.images.small)) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image.resizable().scaledToFit()
-                            case .failure:
-                                Image(systemName: "photo")
-                                    .foregroundColor(.secondary)
-                            default:
-                                ProgressView()
-                            }
-                        }
-                        .frame(width: 65, height: 90)
-                        .cornerRadius(8)
-                        .shadow(radius: 3)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(card.name)
-                                .font(.headline)
-                                .foregroundColor(.primary)
-
-                            Text("#\(card.number)")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-
-                            if let price = cameraManager.cardPrice {
-                                Text(String(format: "$%.2f", price))
-                                    .font(.title3.bold())
-                                    .foregroundColor(.green)
-                            } else {
-                                Text("No price data")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-
-                        Spacer()
-                    }
-                    .padding()
-                    .background(.ultraThinMaterial)
-                    .cornerRadius(16)
+                if let result {
+                    ScanResultPopup(
+                        result: result,
+                        choosingVariant: choosingVariant,
+                        onTap: toggleVariantChooser,
+                        onPick: changeVariant
+                    )
+                    .id(result.id)
                     .padding(.horizontal)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                    // Triggers a subtle success buzz whenever a new card is recognized and auto-added
-                    .sensoryFeedback(.success, trigger: cameraManager.scanCount) { _, _ in
-                        autoAddToCollection
-                    }
-                } else if !cameraManager.recognizedText.isEmpty && !cameraManager.isProcessing {
+                } else if cameraManager.identifiedCard == nil && !cameraManager.recognizedText.isEmpty && !cameraManager.isProcessing {
                     // Debug / Fallback status readouts
                     Text(cameraManager.recognizedText)
                         .font(.caption)
@@ -138,7 +107,10 @@ struct ContentView: View {
                 .disabled(cameraManager.isProcessing)
             }
         }
-        .animation(.easeInOut, value: cameraManager.identifiedCard?.id)
+        // A subtle success buzz whenever a new card is recognized and auto-added
+        .sensoryFeedback(.success, trigger: cameraManager.scanCount) { _, _ in
+            autoAddToCollection
+        }
         .onAppear {
             cameraManager.start()
         }
@@ -146,30 +118,19 @@ struct ContentView: View {
             cameraManager.stop()
         }
         .onChange(of: cameraManager.scanCount) {
-            guard autoAddToCollection, let card = cameraManager.identifiedCard else { return }
-            
-            // Derive setCode from card.id (e.g., "sv1-025" -> "sv1") or cameraManager
-            let setCode = card.id.components(separatedBy: "-").first ?? ""
-            
-            OwnedCard.addCard(
-                cardId: card.id,
-                setCode: setCode,
-                cardNumber: card.number,
-                variant: card.mappedVariants.first ?? .normal,
-                in: modelContext
-            )
-            
-            if autoCreateCollectionOnAdd {
-                // Looks up the human-readable name or falls back to uppercase code
-                
-                let setName = PokemonAPIService.setLookup[setCode] ?? setCode.uppercased()
-
-                UserCollection.addCollection(
-                    setCode: setCode,
-                    setName: setName,
-                    in: modelContext
-                )
+            guard let card = cameraManager.identifiedCard else { return }
+            let variant = card.mappedVariants.first ?? .normal
+            if autoAddToCollection {
+                addToCollection(card, variant: variant)
             }
+            present(ScanResult(
+                id: cameraManager.scanCount,
+                card: card,
+                variantPrices: cameraManager.cardVariantPrices,
+                fallbackPrice: cameraManager.cardPrice,
+                variant: variant,
+                added: autoAddToCollection
+            ))
         }
         .onChange(of: selectedPhotoItem) { newItem in
             guard let newItem else { return }
@@ -182,5 +143,180 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Scan popup
+
+    /// Shows a new scan. If a popup is already up, it drops away first and the new one
+    /// rises in its place, so every scan is easy to notice.
+    private func present(_ newResult: ScanResult) {
+        presentTask?.cancel()
+        hideTask?.cancel()
+        presentTask = Task {
+            if result != nil {
+                withAnimation(.easeIn(duration: 0.18)) {
+                    result = nil
+                    choosingVariant = false
+                }
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled else { return }
+            }
+            withAnimation(.spring(duration: 0.35, bounce: 0.25)) {
+                result = newResult
+            }
+            scheduleHide()
+        }
+    }
+
+    /// Hides the popup 3 seconds from now, unless the variant buttons are open.
+    private func scheduleHide() {
+        hideTask?.cancel()
+        guard !choosingVariant else { return }
+        hideTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.3)) {
+                result = nil
+            }
+        }
+    }
+
+    private func toggleVariantChooser() {
+        guard let result, result.card.mappedVariants.count > 1 else { return }
+        withAnimation(.snappy) { choosingVariant.toggle() }
+        if choosingVariant {
+            hideTask?.cancel()
+        } else {
+            scheduleHide()
+        }
+    }
+
+    /// Switches the scanned card to another variant. If it was already added, the copy
+    /// moves from the old variant to the new one.
+    private func changeVariant(_ variant: CardVariant) {
+        guard var current = result else { return }
+        if variant != current.variant && current.added {
+            OwnedCard.removeCard(cardId: current.card.id, variant: current.variant, in: modelContext)
+            addToCollection(current.card, variant: variant)
+        }
+        current.variant = variant
+        withAnimation(.snappy) {
+            result = current
+            choosingVariant = false
+        }
+        scheduleHide()
+    }
+
+    private func addToCollection(_ card: PokemonCard, variant: CardVariant) {
+        let setCode = card.id.components(separatedBy: "-").first ?? ""
+        OwnedCard.addCard(
+            cardId: card.id,
+            setCode: setCode,
+            cardNumber: card.number,
+            variant: variant,
+            in: modelContext
+        )
+        if autoCreateCollectionOnAdd {
+            // Looks up the human-readable name or falls back to uppercase code
+            let setName = PokemonAPIService.setLookup[setCode] ?? setCode.uppercased()
+            UserCollection.addCollection(setCode: setCode, setName: setName, in: modelContext)
+        }
+    }
+}
+
+/// One scan, as shown in the popup.
+struct ScanResult: Equatable {
+    let id: Int
+    let card: PokemonCard
+    let variantPrices: [String: Double]
+    let fallbackPrice: Double?
+    var variant: CardVariant
+    /// The card was added to Owned Cards when it was scanned.
+    let added: Bool
+
+    var price: Double? { variantPrices[variant.priceKey] ?? (variantPrices.isEmpty ? fallbackPrice : nil) }
+}
+
+/// The card found by a scan. Tap it to pick a different variant.
+private struct ScanResultPopup: View {
+    let result: ScanResult
+    let choosingVariant: Bool
+    let onTap: () -> Void
+    let onPick: (CardVariant) -> Void
+
+    private var variants: [CardVariant] { result.card.mappedVariants }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                CardThumbnail(imageURL: result.card.images.small)
+                    .frame(width: 65, height: 90)
+                    .shadow(radius: 3)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(result.card.name)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+
+                    Text("#\(result.card.number)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    if let price = result.price {
+                        Text(price, format: .currency(code: "USD"))
+                            .font(.title3.bold())
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("No price data")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 6) {
+                    if result.added {
+                        Label("Added", systemImage: "checkmark.circle.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.green)
+                    }
+                    HStack(spacing: 3) {
+                        Text(result.variant.rawValue)
+                        if variants.count > 1 {
+                            Image(systemName: choosingVariant ? "chevron.down" : "chevron.up")
+                        }
+                    }
+                    .font(.caption.bold())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.thinMaterial, in: Capsule())
+                }
+            }
+
+            if choosingVariant {
+                HStack(spacing: 8) {
+                    ForEach(variants) { variant in
+                        Button {
+                            onPick(variant)
+                        } label: {
+                            Text(variant.rawValue)
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(variant == result.variant ? .accentColor : .secondary)
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .padding()
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .onTapGesture(perform: onTap)
+        .accessibilityElement(children: .contain)
+        .accessibilityHint(variants.count > 1 ? "Tap to change the variant" : "")
     }
 }

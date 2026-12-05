@@ -12,6 +12,8 @@ class CameraManager: NSObject, AVCapturePhotoCaptureDelegate {
     var identifiedCard: PokemonCard? = nil
     var scanCount: Int = 0
     var cardPrice: Double? = nil
+    /// Prices of every variant of the identified card, keyed like `CardVariant.priceKey`.
+    var cardVariantPrices: [String: Double] = [:]
     
     let session = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
@@ -96,12 +98,14 @@ class CameraManager: NSObject, AVCapturePhotoCaptureDelegate {
             
             // Fetch live price if a match was identified
             var fetchedPrice: Double? = nil
+            var variantPrices: [String: Double] = [:]
             if let card = match {
                 let setCode = card.id.components(separatedBy: "-").first ?? ""
                 let prices: [String: [String: Double]]? = try? await PokemonAPIService.shared.fetchPrices(for: setCode)
                 
                 // Look up the card's variant map, then grab the primary price (e.g. normal, holo, or the first available)
                 if let cardVariants = prices?[card.number] {
+                    variantPrices = cardVariants
                     fetchedPrice = cardVariants["normal"] ?? cardVariants["holofoil"] ?? cardVariants.values.first
                 }
             }
@@ -110,6 +114,7 @@ class CameraManager: NSObject, AVCapturePhotoCaptureDelegate {
                 self.croppedCard = flattenedCard
                 self.identifiedCard = match
                 self.cardPrice = fetchedPrice
+                self.cardVariantPrices = variantPrices
                 
                 if match != nil {
                     self.scanCount += 1

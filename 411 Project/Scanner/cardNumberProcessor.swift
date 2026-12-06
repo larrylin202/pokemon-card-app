@@ -28,6 +28,8 @@ struct PokemonCard: Codable, Identifiable, Equatable {
     let number: String
     let images: CardImage
     let availableVariants: [String]? // e.g. ["normal", "reverseHolofoil"]
+    /// Every printing of the card (stamps, cosmos foils, jumbos...). Missing in older data.
+    var variantDetails: [VariantDetail]? = nil
     
     // Helper to map API strings to your CardVariant enum
     var mappedVariants: [CardVariant] {
@@ -44,6 +46,107 @@ struct PokemonCard: Codable, Identifiable, Equatable {
             }
         }
     }
+
+    /// Every printing of the card. Plain printings come first, in the order of `CardVariant`.
+    var printings: [CardPrinting] {
+        guard let variantDetails, !variantDetails.isEmpty else {
+            return mappedVariants.map { CardPrinting(variant: $0, detail: nil, isMaster: true) }
+        }
+        var seen = Set<String>()
+        let all = variantDetails.map(\.printing).filter { seen.insert($0.id).inserted }
+        // A card that only exists as special printings (staff promos and such) still counts.
+        let anyMaster = all.contains(where: \.isMaster)
+        return all
+            .map { anyMaster ? $0 : CardPrinting(variant: $0.variant, detail: $0.detail, isMaster: true) }
+            .sorted { a, b in
+                let ai = CardVariant.allCases.firstIndex(of: a.variant)!, bi = CardVariant.allCases.firstIndex(of: b.variant)!
+                if a.isMaster != b.isMaster { return a.isMaster }
+                if ai != bi { return ai < bi }
+                return (a.detail == nil ? 0 : 1) < (b.detail == nil ? 0 : 1)
+            }
+    }
+
+    var masterPrintings: [CardPrinting] { printings.filter(\.isMaster) }
+}
+
+/// One printing from TCGdex `variants_detailed`, as written by the card API.
+struct VariantDetail: Codable, Equatable {
+    let type: String          // normal | reverse | holo
+    var subtype: String? = nil   // unlimited, shadowless, 1999-2000-copyright...
+    var size: String? = nil      // jumbo (missing for standard size)
+    var stamp: [String]? = nil   // 1st-edition, set-logo, staff, pokemon-center...
+    var foil: String? = nil      // cosmos...
+
+    var printing: CardPrinting {
+        let stamps = stamp ?? []
+        let firstEdition = stamps.contains("1st-edition")
+        let variant: CardVariant = firstEdition ? .firstEdition
+            : type == "holo" ? .holo
+            : type == "reverse" ? .reverseHolo
+            : .normal
+        let extraStamps = stamps.filter { $0 != "1st-edition" }
+        // 1st Edition cards are always shadowless, so that subtype adds nothing.
+        let shownSubtype = (subtype == "unlimited" || firstEdition) ? nil : subtype
+        var parts: [String] = []
+        if let shownSubtype { parts.append(shownSubtype) }
+        parts += extraStamps
+        if let foil { parts.append(foil) }
+        if let size { parts.append(size) }
+        let isMaster = size == nil && foil == nil && extraStamps.isEmpty
+        return CardPrinting(variant: variant, detail: parts.isEmpty ? nil : parts.joined(separator: "+"), isMaster: isMaster)
+    }
+}
+
+/// A card's variant plus which printing of it (nil `detail` = the plain one).
+struct CardPrinting: Hashable, Identifiable {
+    let variant: CardVariant
+    let detail: String?
+    /// Part of a master set. Stamped, cosmos, jumbo and similar printings are not.
+    let isMaster: Bool
+
+    var id: String { "\(variant.rawValue)|\(detail ?? "")" }
+
+    /// "Shadowless", "Cosmos Holo · Set Stamp"... nil for the plain printing.
+    var detailLabel: String? { CardPrinting.label(forDetail: detail) }
+
+    /// Full name, such as "Holo · Cosmos" or "Reverse Holo".
+    var label: String {
+        guard let detailLabel else { return variant.rawValue }
+        return "\(variant.rawValue) · \(detailLabel)"
+    }
+
+    static func label(forDetail detail: String?) -> String? {
+        guard let detail, !detail.isEmpty else { return nil }
+        return detail.split(separator: "+").map { part in
+            let key = String(part)
+            if let known = knownLabels[key] { return known }
+            return key.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }.joined(separator: " · ")
+    }
+
+    private static let knownLabels: [String: String] = [
+        "shadowless": "Shadowless",
+        "1999-2000-copyright": "1999-2000 ©",
+        "set-logo": "Set Stamp",
+        "staff": "Staff",
+        "cosmos": "Cosmos",
+        "jumbo": "Jumbo",
+        "pokemon-center": "Pokémon Center",
+        "pokemon-together": "Pokémon Together",
+        "25th-celebration": "25th Celebration",
+        "snowflake": "Holiday",
+        "jun-hasebe": "Jun Hasebe",
+        "eb-games": "EB Games",
+        "gamestop": "GameStop",
+        "game-stop": "GameStop",
+        "play-pokemon": "Play! Pokémon",
+        "pokemon-league": "Pokémon League",
+        "prerelease": "Prerelease",
+        "worlds": "Worlds",
+        "world-championships": "Worlds",
+        "trick-or-trade": "Trick or Trade",
+        "galaxy": "Galaxy",
+    ]
 }
 
 

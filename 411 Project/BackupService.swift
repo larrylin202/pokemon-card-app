@@ -19,6 +19,7 @@ nonisolated struct BackupFile: Codable {
         var setCode: String
         var cardNumber: String
         var variant: String
+        var variantDetail: String? = nil
         var quantity: Int
         var dateAdded: Date
     }
@@ -80,7 +81,7 @@ enum BackupService {
 
         return BackupFile(
             ownedCards: owned.map {
-                .init(cardId: $0.cardId, setCode: $0.setCode, cardNumber: $0.cardNumber, variant: $0.variant.rawValue, quantity: $0.quantity, dateAdded: $0.dateAdded)
+                .init(cardId: $0.cardId, setCode: $0.setCode, cardNumber: $0.cardNumber, variant: $0.variant.rawValue, variantDetail: $0.variantDetail, quantity: $0.quantity, dateAdded: $0.dateAdded)
             },
             collections: collections.map {
                 .init(id: $0.id, name: $0.name, setCode: $0.setCode, isCustom: $0.isCustom, binderColumns: $0.binderColumns, binderRows: $0.binderRows, dateCreated: $0.dateCreated)
@@ -131,7 +132,7 @@ enum BackupService {
         for dto in backup.ownedCards {
             context.insert(OwnedCard(
                 cardId: dto.cardId, setCode: dto.setCode, cardNumber: dto.cardNumber,
-                variant: CardVariant(rawValue: dto.variant) ?? .normal, quantity: dto.quantity, dateAdded: dto.dateAdded
+                variant: CardVariant(rawValue: dto.variant) ?? .normal, variantDetail: dto.variantDetail, quantity: dto.quantity, dateAdded: dto.dateAdded
             ))
         }
         for dto in backup.collections {
@@ -177,7 +178,7 @@ enum BackupService {
             let price = CardCatalog.price(number: card.cardNumber, variant: card.variant, in: pricesBySet[card.setCode] ?? [:])
             lines.append([
                 csvField(name), csvField(catalog.setName(card.setCode)), csvField(card.setCode),
-                csvField(card.cardNumber), csvField(card.variant.rawValue), String(card.quantity),
+                csvField(card.cardNumber), csvField(CardPrinting(variant: card.variant, detail: card.variantDetail, isMaster: true).label), String(card.quantity),
                 price.map { String(format: "%.2f", $0) } ?? ""
             ].joined(separator: ","))
         }

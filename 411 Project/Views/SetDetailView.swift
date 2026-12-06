@@ -23,6 +23,26 @@ enum SetViewStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// Whether a set view gives each variant of a card its own slot.
+enum SetVariantSplit: String, CaseIterable, Identifiable {
+    /// One slot per card.
+    case off
+    /// A slot per regular variant: normal, holo, reverse holo, 1st edition, shadowless...
+    case master
+    /// Also stamped, cosmos holo, jumbo, staff and other special printings.
+    case all
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .master: "Master Set"
+        case .all: "All Variants"
+        }
+    }
+}
+
 /// Pockets per page in a set's binder view.
 enum SetBinderSize: Int, CaseIterable, Identifiable {
     case nine = 9, twelve = 12, sixteen = 16
@@ -33,7 +53,21 @@ enum SetBinderSize: Int, CaseIterable, Identifiable {
     var title: String { "\(rawValue)-Pocket (\(columns)×\(rows))" }
 }
 
+/// A set's cards as a grid, list or binder.
+///
+/// Holds only the set's id and name, so SwiftUI sees it as unchanged when navigation
+/// rebuilds it. The content view creates an `@Query` in its init, which never compares
+/// equal; pushed directly, every rebuild re-pushed the opened card and looped forever.
 struct SetDetailView: View {
+    let setId: String
+    let setName: String
+
+    var body: some View {
+        SetDetailContent(setId: setId, setName: setName)
+    }
+}
+
+private struct SetDetailContent: View {
     let setId: String
     let setName: String
 
@@ -49,14 +83,19 @@ struct SetDetailView: View {
 
     @AppStorage("setViewStyle") private var style: SetViewStyle = .grid
     @AppStorage("setBinderSize") private var binderSize: SetBinderSize = .nine
-    /// Master set: a separate slot for every variant (holo, reverse holo…) of each card.
-    @AppStorage("setSplitVariants") private var splitVariants = false
+    /// Separate slots for a card's variants: none, master set variants, or every printing.
+    @AppStorage("setVariantSplit") private var variantSplit: SetVariantSplit = .off
+    /// The older on/off setting, moved to `variantSplit` on first appearance.
+    @AppStorage("setSplitVariants") private var legacySplitVariants = false
     /// Page color in the binder view, as a hex string. Empty means the app's accent color.
     @AppStorage("setBinderColor") private var binderColorHex = ""
     @State private var showBinderSettings = false
     @State private var binderPage = 0
     /// A card opened from the binder view (its pages live outside SwiftUI navigation).
     @State private var openCardId: String?
+    /// A card opened from the grid or list. Pushed by id: inline NavigationLink destinations
+    /// in a list of hundreds of rows made SwiftUI spin when one was tapped.
+    @State private var pushedCardId: String?
 
     // 3-column grid layout
     private let columns = [
@@ -79,18 +118,25 @@ struct SetDetailView: View {
         )
     }
 
-    /// One slot of the set: a card, or with "Master Set" on, one variant of a card.
+    /// One slot of the set: a card, or with variants split, one printing of a card.
     private var entries: [SetEntry] {
         setCards.flatMap { card -> [SetEntry] in
-            guard splitVariants else { return [SetEntry(card: card, variant: nil)] }
-            return card.mappedVariants.map { SetEntry(card: card, variant: $0) }
+            switch variantSplit {
+            case .off: [SetEntry(card: card, printing: nil)]
+            case .master: card.masterPrintings.map { SetEntry(card: card, printing: $0) }
+            case .all: card.printings.map { SetEntry(card: card, printing: $0) }
+            }
         }
     }
 
-    /// Owned copies of an entry: of that variant, or of any variant when variants aren't split.
+    /// Owned copies of an entry: of that printing, or of any printing when variants aren't split.
     private func quantity(of entry: SetEntry) -> Int {
         ownedCards
-            .filter { $0.cardId == entry.card.id && (entry.variant == nil || $0.variant == entry.variant) }
+            .filter { owned in
+                guard owned.cardId == entry.card.id else { return false }
+                guard let printing = entry.printing else { return true }
+                return owned.variant == printing.variant && owned.variantDetail == printing.detail
+            }
             .reduce(0) { $0 + $1.quantity }
     }
 
@@ -98,8 +144,8 @@ struct SetDetailView: View {
     private var ownedKeys: Set<String> {
         var keys = Set<String>()
         for owned in ownedCards where owned.quantity > 0 {
-            keys.insert(SetEntry.key(cardId: owned.cardId, variant: nil))
-            keys.insert(SetEntry.key(cardId: owned.cardId, variant: owned.variant))
+            keys.insert(SetEntry.key(cardId: owned.cardId, printing: nil))
+            keys.insert(SetEntry.key(cardId: owned.cardId, printing: CardPrinting(variant: owned.variant, detail: owned.variantDetail, isMaster: true)))
         }
         return keys
     }
@@ -119,7 +165,13 @@ struct SetDetailView: View {
                         .pickerStyle(.inline)
 
                         Section {
-                            Toggle("Split Variants", systemImage: "square.stack.3d.up", isOn: $splitVariants)
+                            Picker(selection: $variantSplit) {
+                                ForEach(SetVariantSplit.allCases) { Text($0.title).tag($0) }
+                            } label: {
+                                Label("Split Variants", systemImage: "square.stack.3d.up")
+                                Text(variantSplit.title)
+                            }
+                            .pickerStyle(.menu)
                         }
 
                         if style == .binder {
@@ -146,10 +198,21 @@ struct SetDetailView: View {
                         }
                 }
             }
+            .navigationDestination(item: $pushedCardId) { id in
+                if let card = setCards.first(where: { $0.id == id }) {
+                    detail(for: card)
+                }
+            }
             .sheet(isPresented: $showBinderSettings) {
                 SetBinderSettingsSheet(binderSize: $binderSize, colorHex: $binderColorHex)
             }
-            .onChange(of: splitVariants) {
+            .onAppear {
+                if legacySplitVariants {
+                    variantSplit = .master
+                    legacySplitVariants = false
+                }
+            }
+            .onChange(of: variantSplit) {
                 // Slots move between pages when variants are split or joined.
                 binderPage = 0
             }
@@ -191,7 +254,7 @@ struct SetDetailView: View {
                 SetProgressHeader(
                     owned: entries.filter { owned.contains($0.key) }.count,
                     total: entries.count,
-                    isMasterSet: splitVariants
+                    split: variantSplit
                 )
             }
         }
@@ -205,8 +268,8 @@ struct SetDetailView: View {
                 ForEach(entries) { entry in
                     let isOwned = owned.contains(entry.key)
 
-                    NavigationLink {
-                        detail(for: entry.card)
+                    Button {
+                        pushedCardId = entry.card.id
                     } label: {
                         VStack(spacing: 4) {
                             CardThumbnail(imageURL: entry.card.images.small, isOwned: isOwned)
@@ -228,12 +291,25 @@ struct SetDetailView: View {
 
     // MARK: - List
 
+    // A lazy stack, not a List: a List here sent SwiftUI into an endless update loop
+    // whenever a card was opened from it.
     private func listView(_ entries: [SetEntry]) -> some View {
-        List(entries) { entry in
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(entries) { entry in
+                    listRow(entry)
+                    Divider().padding(.leading, 72)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func listRow(_ entry: SetEntry) -> some View {
             let quantity = quantity(of: entry)
 
-            NavigationLink {
-                detail(for: entry.card)
+            Button {
+                pushedCardId = entry.card.id
             } label: {
                 HStack(spacing: 12) {
                     CardThumbnail(imageURL: entry.card.images.small, isOwned: quantity > 0)
@@ -243,7 +319,7 @@ struct SetDetailView: View {
                         Text(entry.card.name)
                             .font(.body)
                             .foregroundStyle(quantity > 0 ? .primary : .secondary)
-                        Text(entry.variant.map { "#\(entry.card.number) · \($0.rawValue)" } ?? "#\(entry.card.number)")
+                        Text(entry.printing.map { "#\(entry.card.number) · \($0.label)" } ?? "#\(entry.card.number)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -261,17 +337,25 @@ struct SetDetailView: View {
                                 .foregroundStyle(.green)
                         }
                     }
+
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.bold())
+                        .foregroundStyle(.tertiary)
                 }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
             }
-        }
-        .listStyle(.plain)
+            .buttonStyle(.plain)
     }
 
     /// Market price of the entry's variant, or of the card's first variant that has one.
+    /// Special printings (stamps, cosmos...) have no price of their own in the data.
     private func price(of entry: SetEntry) -> Double? {
         let card = entry.card
-        if let variant = entry.variant {
-            return prices[card.number]?[variant.priceKey]
+        if let printing = entry.printing {
+            guard printing.detail == nil else { return nil }
+            return prices[card.number]?[printing.variant.priceKey]
         }
         return card.mappedVariants.lazy.compactMap { prices[card.number]?[$0.priceKey] }.first
     }
@@ -301,7 +385,7 @@ struct SetDetailView: View {
                 }
             }
             // A new pocket size or slot list rebuilds the pages.
-            .id("\(size.rawValue)-\(splitVariants)-\(binderColorHex)")
+            .id("\(size.rawValue)-\(variantSplit.rawValue)-\(binderColorHex)")
 
             Text("Page \(min(binderPage, pageCount - 1) + 1) of \(pageCount)")
                 .font(.footnote.monospacedDigit())
@@ -325,21 +409,24 @@ struct SetDetailView: View {
     }
 }
 
-/// A slot in a set view: a card, or one variant of a card in a master set.
+/// A slot in a set view: a card, or one printing of a card when variants are split.
 struct SetEntry: Identifiable {
     let card: PokemonCard
-    let variant: CardVariant?
+    let printing: CardPrinting?
 
     var id: String { key }
-    var key: String { Self.key(cardId: card.id, variant: variant) }
+    var key: String { Self.key(cardId: card.id, printing: printing) }
+    var variant: CardVariant? { printing?.variant }
 
-    static func key(cardId: String, variant: CardVariant?) -> String {
-        "\(cardId)|\(variant?.rawValue ?? "any")"
+    static func key(cardId: String, printing: CardPrinting?) -> String {
+        guard let printing else { return "\(cardId)|any" }
+        return "\(cardId)|\(printing.id)"
     }
 
     /// Label on the card for variants other than the regular print.
     var badge: String? {
-        switch variant {
+        if let detail = printing?.detailLabel { return detail }
+        return switch variant {
         case .holo: "Holo"
         case .reverseHolo: "Reverse"
         case .firstEdition: "1st Ed."
@@ -352,14 +439,14 @@ struct SetEntry: Identifiable {
 private struct SetProgressHeader: View {
     let owned: Int
     let total: Int
-    let isMasterSet: Bool
+    let split: SetVariantSplit
 
     private var fraction: Double { total == 0 ? 0 : Double(owned) / Double(total) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(isMasterSet ? "Master Set" : "Collected")
+                Text(split == .off ? "Collected" : split.title)
                     .font(.subheadline.bold())
                 Spacer()
                 Text("\(owned) / \(total)")

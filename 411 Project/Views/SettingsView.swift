@@ -87,21 +87,24 @@ struct SettingsView: View {
                 NavigationLink("API Test") { APITestView() }
             }
             
-            Section(header: Text("Danger Zone")) {
+            Section {
                 Button(role: .destructive) {
                     showingResetAlert = true
                 } label: {
                     Label("Reset All Data", systemImage: "trash.fill")
                 }
+            } header: {
+                Text("Danger Zone")
+            } footer: {
+                // The last thing on the page, below every section, so nothing covers it.
+                Text("Beta 1.0.0")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 24)
             }
         }
         .navigationTitle("Settings")
-        .safeAreaInset(edge: .bottom) {
-            Text("Beta 1.0.0")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .padding(.bottom, 12)
-        }
         .confirmationDialog(
             "Reset All Data?",
             isPresented: $showingResetAlert,

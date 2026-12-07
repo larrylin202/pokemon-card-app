@@ -367,10 +367,13 @@ struct BinderPageView: View {
                     }
             }
         } else {
+            // On a light binder the system grays (nearly white in dark mode) disappear,
+            // so empty slots use a fixed dark gray there.
+            let slotColor = binder.hasLightColor ? Color(white: 0.35) : Color.secondary
             RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(Color.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4]))
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
-                .overlay(Image(systemName: "plus").foregroundStyle(.tertiary))
+                .strokeBorder(slotColor.opacity(binder.hasLightColor ? 0.8 : 0.4), style: StrokeStyle(lineWidth: 1, dash: [4]))
+                .background(RoundedRectangle(cornerRadius: 6).fill(slotColor.opacity(binder.hasLightColor ? 0.3 : 0.06)))
+                .overlay(Image(systemName: "plus").foregroundStyle(slotColor.opacity(binder.hasLightColor ? 0.9 : 0.5)))
         }
     }
 }

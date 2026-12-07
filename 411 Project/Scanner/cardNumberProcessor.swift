@@ -67,6 +67,16 @@ struct PokemonCard: Codable, Identifiable, Equatable {
     }
 
     var masterPrintings: [CardPrinting] { printings.filter(\.isMaster) }
+
+    /// The set this card belongs to, such as "30th-c" for "30th-c-021".
+    var setId: String { Self.setId(fromCardId: id) }
+
+    /// A TCGdex card id is "{setId}-{number}". Set ids can contain dashes themselves
+    /// ("30th-c", "tk-xy-latio"), so only the last part is the number.
+    static func setId(fromCardId cardId: String) -> String {
+        guard let dash = cardId.lastIndex(of: "-") else { return cardId }
+        return String(cardId[..<dash])
+    }
 }
 
 /// One printing from TCGdex `variants_detailed`, as written by the card API.

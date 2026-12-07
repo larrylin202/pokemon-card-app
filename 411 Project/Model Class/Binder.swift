@@ -60,6 +60,16 @@ extension Binder {
     static let sizeRange = 2...7
     static let palette = ["#D94A3D", "#E8913A", "#E9C33B", "#4CAF6A", "#3A8DDE", "#6A5ACD", "#B456C9", "#4A4A4A", "#FFFFFF"]
 
+    /// The binder color is light (white, yellow), so empty slots need dark lines to show.
+    var hasLightColor: Bool {
+        var value: UInt64 = 0
+        Scanner(string: colorHex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))).scanHexInt64(&value)
+        let r = Double((value >> 16) & 0xFF) / 255
+        let g = Double((value >> 8) & 0xFF) / 255
+        let b = Double(value & 0xFF) / 255
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.7
+    }
+
     var slotsPerPage: Int { rows * columns }
 
     func slot(page: Int, index: Int) -> BinderSlot? {

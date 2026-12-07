@@ -20,6 +20,7 @@ struct PokemonCardScannerApp: App {
                 .task {
                     await DataMigration.runIfNeeded(in: container.mainContext)
                     _ = try? await PokemonAPIService.shared.fetchSetsManifest()
+                    DataMigration.repairSetCodes(in: container.mainContext)
                 }
         }
         .modelContainer(container)

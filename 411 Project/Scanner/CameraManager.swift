@@ -4,7 +4,7 @@ import SwiftUI
 
 @Observable
 class CameraManager: NSObject, AVCapturePhotoCaptureDelegate {
-    var recognizedText: String = "Press 'Scan Card' or import a file."
+    var recognizedText: String = ""
     var croppedCard: UIImage? = nil
     var isProcessing: Bool = false
     
@@ -58,6 +58,13 @@ class CameraManager: NSObject, AVCapturePhotoCaptureDelegate {
     
     func captureAndProcessCard() {
         guard !isProcessing else { return }
+        // capturePhoto throws (and crashes the app) without a live camera feed, as on
+        // the Simulator or before the session has started.
+        guard let connection = photoOutput.connection(with: .video),
+              connection.isEnabled, connection.isActive else {
+            recognizedText = "Camera isn't ready. Try again, or pick a photo."
+            return
+        }
         isProcessing = true
         let settings = AVCapturePhotoSettings()
         photoOutput.capturePhoto(with: settings, delegate: self)
@@ -100,7 +107,7 @@ class CameraManager: NSObject, AVCapturePhotoCaptureDelegate {
             var fetchedPrice: Double? = nil
             var variantPrices: [String: Double] = [:]
             if let card = match {
-                let setCode = card.id.components(separatedBy: "-").first ?? ""
+                let setCode = card.setId
                 let prices: [String: [String: Double]]? = try? await PokemonAPIService.shared.fetchPrices(for: setCode)
                 
                 // Look up the card's variant map, then grab the primary price (e.g. normal, holo, or the first available)

@@ -13,6 +13,29 @@ enum DataMigration {
     static let currentVersion = 3
     private static let versionKey = "dataVersion"
 
+    /// Fixes cards saved under the wrong set. Scanned cards from sets whose id has a dash
+    /// ("30th-c-021" in "30th-c") were saved under the part before the first dash ("30th"),
+    /// so their details could not load. Also tracks the right set if the wrong one was tracked.
+    /// Cheap, and safe to run on every launch.
+    static func repairSetCodes(in context: ModelContext) {
+        let ownedCards = (try? context.fetch(FetchDescriptor<OwnedCard>())) ?? []
+        var wrongToRight: [String: String] = [:]
+        for owned in ownedCards where owned.cardId.contains("-") {
+            let setId = PokemonCard.setId(fromCardId: owned.cardId)
+            guard owned.setCode != setId else { continue }
+            wrongToRight[owned.setCode] = setId
+            owned.setCode = setId
+        }
+        guard !wrongToRight.isEmpty else { return }
+
+        for (wrong, right) in wrongToRight where UserCollection.checkForCollection(setCode: wrong, in: context) != nil {
+            let name = PokemonAPIService.setLookup[right] ?? right.uppercased()
+            UserCollection.addCollection(setCode: right, setName: name, in: context)
+        }
+        try? context.save()
+        print("✅ [DataMigration] Moved cards to their right sets: \(wrongToRight)")
+    }
+
     static func runIfNeeded(in context: ModelContext) async {
         let defaults = UserDefaults.standard
         guard defaults.integer(forKey: versionKey) < currentVersion else { return }

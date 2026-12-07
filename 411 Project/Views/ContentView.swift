@@ -24,6 +24,9 @@ struct ContentView: View {
     /// A short note shown under the top bar when a scanner setting changes.
     @State private var settingNote: String?
     @State private var noteTask: Task<Void, Never>?
+    /// Cards scanned since the scanner opened, newest first.
+    @State private var history: [ScanResult] = []
+    @State private var showingHistory = false
 
     var body: some View {
         ZStack {
@@ -31,6 +34,11 @@ struct ContentView: View {
             CameraPreview(session: cameraManager.session)
                 .ignoresSafeArea()
                 .background(Color.black.opacity(0.85))
+                // Tap anywhere on the camera view to scan, like the shutter button.
+                .contentShape(Rectangle())
+                .onTapGesture(perform: scanFromTap)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("Scan card")
 
             // Main UI Overlay
             VStack {
@@ -43,6 +51,8 @@ struct ContentView: View {
                     ) {
                         Label("Photos", systemImage: "photo.on.rectangle.angled")
                             .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(.ultraThinMaterial)
@@ -50,15 +60,17 @@ struct ContentView: View {
                     }
                     
                     Spacer()
-                    
-                    if cameraManager.isProcessing {
-                        ProgressView()
+
+                    Button {
+                        showingHistory = true
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.subheadline.bold())
                             .padding(8)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Circle())
+                            .background(.ultraThinMaterial, in: Capsule())
                     }
-                    
-                    Spacer()
+                    .tint(.primary)
+                    .accessibilityLabel("Scan History")
 
                     Toggle(isOn: $doubleScanReverse) {
                         Image(systemName: doubleScanReverse ? "square.on.square.fill" : "square.on.square")
@@ -73,6 +85,8 @@ struct ContentView: View {
                     Toggle(isOn: $autoAddToCollection) {
                         Label("Auto-Add", systemImage: autoAddToCollection ? "tray.and.arrow.down.fill" : "tray.and.arrow.down")
                             .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     .toggleStyle(.button)
                     .tint(autoAddToCollection ? .green : .secondary)
@@ -101,7 +115,8 @@ struct ContentView: View {
                         result: result,
                         choosingVariant: choosingVariant,
                         onTap: toggleVariantChooser,
-                        onPick: changeVariant
+                        onPick: changeVariant,
+                        onAdd: { addScan(id: result.id) }
                     )
                     .id(result.id)
                     .padding(.horizontal)
@@ -116,24 +131,26 @@ struct ContentView: View {
                         .background(.ultraThinMaterial)
                         .cornerRadius(10)
                         .padding(.horizontal)
+                        .allowsHitTesting(false)
                 }
 
-                // Shutter Button (For physical device testing)
-                Button {
-                    cameraManager.captureAndProcessCard()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white, lineWidth: 4)
-                            .frame(width: 72, height: 72)
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: 60, height: 60)
+                // Tapping anywhere on the camera view scans; this says so.
+                HStack(spacing: 8) {
+                    if cameraManager.isProcessing {
+                        ProgressView()
+                        Text("Scanning...")
+                    } else {
+                        Image(systemName: "hand.tap.fill")
+                        Text("Tap the screen to scan a card.")
                     }
                 }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
                 .padding(.top, 10)
                 .padding(.bottom, 24)
-                .disabled(cameraManager.isProcessing)
+                .allowsHitTesting(false)
             }
         }
         // A subtle success buzz whenever a new card is recognized and auto-added
@@ -164,7 +181,7 @@ struct ContentView: View {
             if autoAddToCollection {
                 addToCollection(card, variant: variant)
             }
-            present(ScanResult(
+            let scan = ScanResult(
                 id: cameraManager.scanCount,
                 card: card,
                 variantPrices: cameraManager.cardVariantPrices,
@@ -172,7 +189,21 @@ struct ContentView: View {
                 variant: variant,
                 added: autoAddToCollection,
                 doubleScanned: isRepeat
-            ))
+            )
+            history.insert(scan, at: 0)
+            if history.count > 100 { history.removeLast() }
+            present(scan)
+        }
+        .sheet(isPresented: $showingHistory) {
+            ScanHistorySheet(
+                history: history,
+                onAdd: addScan,
+                onUndo: undoScan,
+                onDelete: deleteScan,
+                onClear: { history.removeAll() }
+            )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .onChange(of: doubleScanReverse) { _, isOn in
             showNote(isOn
@@ -225,12 +256,14 @@ struct ContentView: View {
         }
     }
 
-    /// Hides the popup 3 seconds from now, unless the variant buttons are open.
+    /// Hides the popup 3 seconds from now (6 if it still has an Add button), unless the
+    /// variant buttons are open.
     private func scheduleHide() {
         hideTask?.cancel()
         guard !choosingVariant else { return }
+        let delay = result?.added == false ? 6.0 : 3.0
         hideTask = Task {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 0.3)) {
                 result = nil
@@ -257,6 +290,9 @@ struct ContentView: View {
             addToCollection(current.card, variant: variant)
         }
         current.variant = variant
+        if let index = history.firstIndex(where: { $0.id == current.id }) {
+            history[index].variant = variant
+        }
         withAnimation(.snappy) {
             result = current
             choosingVariant = false
@@ -264,8 +300,49 @@ struct ContentView: View {
         scheduleHide()
     }
 
+    // MARK: - Adding, undoing and deleting scans
+
+    /// Adds a scan that wasn't auto-added to Owned Cards, from the popup or the history.
+    private func addScan(id: Int) {
+        guard let index = history.firstIndex(where: { $0.id == id }), !history[index].added else { return }
+        let scan = history[index]
+        addToCollection(scan.card, variant: scan.variant)
+        history[index].added = true
+        if result?.id == id {
+            withAnimation(.snappy) { result?.added = true }
+            scheduleHide()
+        }
+    }
+
+    /// Takes the copy a scan added back out of Owned Cards. The scan stays in the history.
+    private func undoScan(id: Int) {
+        guard let index = history.firstIndex(where: { $0.id == id }), history[index].added else { return }
+        let scan = history[index]
+        OwnedCard.removeCard(cardId: scan.card.id, variant: scan.variant, in: modelContext)
+        history[index].added = false
+        if result?.id == id { result?.added = false }
+    }
+
+    /// Removes a scan from the history, undoing its add first.
+    private func deleteScan(id: Int) {
+        undoScan(id: id)
+        history.removeAll { $0.id == id }
+        if result?.id == id {
+            withAnimation(.easeInOut(duration: 0.3)) { result = nil }
+        }
+    }
+
+    /// A tap on the camera view scans, unless the variant buttons are open: then it closes them.
+    private func scanFromTap() {
+        if choosingVariant {
+            toggleVariantChooser()
+        } else if !cameraManager.isProcessing {
+            cameraManager.captureAndProcessCard()
+        }
+    }
+
     private func addToCollection(_ card: PokemonCard, variant: CardVariant) {
-        let setCode = card.id.components(separatedBy: "-").first ?? ""
+        let setCode = card.setId
         OwnedCard.addCard(
             cardId: card.id,
             setCode: setCode,
@@ -282,16 +359,17 @@ struct ContentView: View {
 }
 
 /// One scan, as shown in the popup.
-struct ScanResult: Equatable {
+struct ScanResult: Equatable, Identifiable {
     let id: Int
     let card: PokemonCard
     let variantPrices: [String: Double]
     let fallbackPrice: Double?
     var variant: CardVariant
-    /// The card was added to Owned Cards when it was scanned.
-    let added: Bool
+    /// The card is in Owned Cards: auto-added when scanned, or added afterwards.
+    var added: Bool
     /// The second scan of a Double Scan pair, counted as the Reverse Holo.
     var doubleScanned = false
+    let date = Date()
 
     var price: Double? { variantPrices[variant.priceKey] ?? (variantPrices.isEmpty ? fallbackPrice : nil) }
 }
@@ -302,6 +380,7 @@ private struct ScanResultPopup: View {
     let choosingVariant: Bool
     let onTap: () -> Void
     let onPick: (CardVariant) -> Void
+    let onAdd: () -> Void
 
     private var variants: [CardVariant] { result.card.mappedVariants }
 
@@ -335,11 +414,24 @@ private struct ScanResultPopup: View {
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 6) {
-                    if result.doubleScanned {
+                    if !result.added {
+                        Button(action: onAdd) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "plus")
+                                Text("Add")
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                            .fixedSize()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .controlSize(.small)
+                    } else if result.doubleScanned {
                         Label("Double Scan", systemImage: "square.on.square.fill")
                             .font(.caption.bold())
                             .foregroundStyle(.purple)
-                    } else if result.added {
+                    } else {
                         Label("Added", systemImage: "checkmark.circle.fill")
                             .font(.caption.bold())
                             .foregroundStyle(.green)
@@ -381,5 +473,138 @@ private struct ScanResultPopup: View {
         .onTapGesture(perform: onTap)
         .accessibilityElement(children: .contain)
         .accessibilityHint(variants.count > 1 ? "Tap to change the variant" : "")
+    }
+}
+
+/// Cards scanned since the scanner opened. Tap one to see its details.
+private struct ScanHistorySheet: View {
+    let history: [ScanResult]
+    let onAdd: (Int) -> Void
+    let onUndo: (Int) -> Void
+    let onDelete: (Int) -> Void
+    let onClear: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if history.isEmpty {
+                    ContentUnavailableView(
+                        "No Scans Yet",
+                        systemImage: "clock.arrow.circlepath",
+                        description: Text("Cards you scan will show up here.")
+                    )
+                } else {
+                    List(history) { scan in
+                        NavigationLink {
+                            CardDetailLoader(cardId: scan.card.id, setCode: scan.card.setId)
+                        } label: {
+                            ScanHistoryRow(scan: scan) { onAdd(scan.id) }
+                        }
+                        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                onDelete(scan.id)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                            if scan.added {
+                                Button {
+                                    onUndo(scan.id)
+                                } label: {
+                                    Label("Undo Add", systemImage: "arrow.uturn.backward")
+                                }
+                                .tint(.orange)
+                            }
+                        }
+                        .swipeActions(edge: .leading) {
+                            if !scan.added {
+                                Button {
+                                    onAdd(scan.id)
+                                } label: {
+                                    Label("Add", systemImage: "plus")
+                                }
+                                .tint(.green)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("Scan History")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !history.isEmpty {
+                        Button("Clear", role: .destructive, action: onClear)
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct ScanHistoryRow: View {
+    let scan: ScanResult
+    let onAdd: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            CardThumbnail(imageURL: scan.card.images.small)
+                .frame(width: 44, height: 62)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(scan.card.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                Text("\(PokemonAPIService.setLookup[scan.card.setId] ?? scan.card.setId.uppercased()) · #\(scan.card.number)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(scan.variant.rawValue)
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.thinMaterial, in: Capsule())
+                    if scan.added {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                            .accessibilityLabel("Added")
+                    }
+                }
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 3) {
+                if let price = scan.price {
+                    Text(price, format: .currency(code: "USD"))
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.green)
+                }
+                Text(scan.date, style: .time)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if !scan.added {
+                    Button(action: onAdd) {
+                        HStack(spacing: 2) {
+                            Image(systemName: "plus")
+                            Text("Add")
+                        }
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                        .fixedSize()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.mini)
+                }
+            }
+        }
     }
 }
